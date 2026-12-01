@@ -124,6 +124,10 @@
             deviceOrientationActive: false,
 
             init() {
+              const mainView = document.getElementById('prayerMainView');
+              if (!mainView) return;
+              this._swipeInitialized = false;
+
               // 1. Restore selected city
               try {
                 const savedCity = localStorage.getItem('ml_prayer_selected_city');
@@ -194,7 +198,11 @@
             initSliderSwipe() {
               const wrap = document.getElementById('prayerSliderWrap');
               const track = document.getElementById('prayerSliderTrack');
-              if (!wrap || !track || this._swipeInitialized) return;
+              if (!wrap || !track) {
+                this._swipeInitialized = false;
+                return;
+              }
+              if (this._swipeInitialized) return;
               this._swipeInitialized = true;
 
               let startX = 0;
@@ -285,6 +293,16 @@
             toggleCityDropdown() {
               const dd = document.getElementById('prayerCityDropdown');
               if (dd) dd.classList.toggle('active');
+
+              if (!this._outsideClickBound) {
+                this._outsideClickBound = true;
+                document.addEventListener('click', (e) => {
+                  const el = document.getElementById('prayerCityDropdown');
+                  if (el && el.classList.contains('active') && !el.contains(e.target)) {
+                    el.classList.remove('active');
+                  }
+                });
+              }
             },
 
             selectCity(cityId) {
@@ -839,6 +857,7 @@
           };
 
           Messliner.prayer = Prayer;
+          window.Prayer = Prayer;
 
           // Auto-boot when DOM is ready
           if (document.readyState === 'loading') {

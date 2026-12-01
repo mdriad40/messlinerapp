@@ -1095,6 +1095,13 @@ const Router = {
         if (Messliner.fridayMealPage) Messliner.fridayMealPage.refresh();
         else if (window.FridayMealPageModule) FridayMealPageModule.refresh();
         break;
+      case 'prayer':
+        if (typeof Messliner !== 'undefined' && Messliner.prayer && typeof Messliner.prayer.init === 'function') {
+          Messliner.prayer.init();
+        } else if (typeof Prayer !== 'undefined' && typeof Prayer.init === 'function') {
+          Prayer.init();
+        }
+        break;
       case 'more':
         if (Messliner.smsAlert) Messliner.smsAlert.refresh();
         break;
