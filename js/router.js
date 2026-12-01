@@ -5,6 +5,7 @@
 
 const ViewLoader = {
   cache: new Map(),
+  pending: new Map(),
   viewMap: {
     // Manager views
     'overview': 'views/manager/overview.html',
@@ -42,32 +43,45 @@ const ViewLoader = {
     const viewPath = this.viewMap[page];
     if (!viewPath) return false;
 
-    let html = this.cache.get(viewPath);
-    if (!html) {
-      try {
-        const fetchUrl = viewPath + (viewPath.includes('?') ? '&' : '?') + 't=' + Date.now();
-        const res = await fetch(fetchUrl);
-        if (res.ok) {
-          html = await res.text();
-          this.cache.set(viewPath, html);
-        }
-      } catch (e) {
-        console.warn('[ViewLoader] Failed to fetch view:', viewPath, e);
-      }
+    if (this.pending.has(viewPath)) {
+      return this.pending.get(viewPath);
     }
 
-    if (html) {
-      // Clean any live-server injected script or dummy body comments
-      html = html.replace(/<!-- Code injected by live-server -->[\s\S]*?<\/script>/gi, '');
-      html = html.replace(/<!--\s*<\/body>\s*-->/gi, '');
-      html = html.replace(/<\/?body[^>]*>/gi, '');
-      const container = (page === 'export-slip')
-        ? (document.getElementById('exportSlipContainer') || document.body)
-        : (document.getElementById('dynamicViewsSlot') || document.querySelector('.content-area') || document.body);
-      container.insertAdjacentHTML('beforeend', html);
-      return true;
+    const loadPromise = (async () => {
+      let html = this.cache.get(viewPath);
+      if (!html) {
+        try {
+          const fetchUrl = viewPath + (viewPath.includes('?') ? '&' : '?') + 't=' + Date.now();
+          const res = await fetch(fetchUrl);
+          if (res.ok) {
+            html = await res.text();
+            this.cache.set(viewPath, html);
+          }
+        } catch (e) {
+          console.warn('[ViewLoader] Failed to fetch view:', viewPath, e);
+        }
+      }
+
+      if (html && !document.getElementById(`page-${page}`)) {
+        // Clean any live-server injected script or dummy body comments
+        html = html.replace(/<!-- Code injected by live-server -->[\s\S]*?<\/script>/gi, '');
+        html = html.replace(/<!--\s*<\/body>\s*-->/gi, '');
+        html = html.replace(/<\/?body[^>]*>/gi, '');
+        const container = (page === 'export-slip')
+          ? (document.getElementById('exportSlipContainer') || document.body)
+          : (document.getElementById('dynamicViewsSlot') || document.querySelector('.content-area') || document.body);
+        container.insertAdjacentHTML('beforeend', html);
+        return true;
+      }
+      return Boolean(document.getElementById(`page-${page}`));
+    })();
+
+    this.pending.set(viewPath, loadPromise);
+    try {
+      return await loadPromise;
+    } finally {
+      this.pending.delete(viewPath);
     }
-    return false;
   }
 };
 
@@ -371,9 +385,10 @@ const Router = {
     if (this.getRole() === 'admin' && typeof ViewLoader !== 'undefined') {
       ViewLoader.ensureView('overview');
     }
-    // Preload notifications view so Notifications.initListener can populate both mobile & desktop lists
+    // Preload notifications and bazarroster views for instant 0ms rendering
     if (typeof ViewLoader !== 'undefined') {
       ViewLoader.ensureView('notifications');
+      ViewLoader.ensureView('bazarroster');
     }
     
     // When opening directly into a subpage/tab (e.g. #overview on reload):
@@ -965,9 +980,13 @@ const Router = {
     }
 
     // Trigger page-specific setup and render without blocking the frame
-    requestAnimationFrame(() => {
+    if (page === 'bazarroster') {
       this._onPageEnter(page);
-    });
+    } else {
+      requestAnimationFrame(() => {
+        this._onPageEnter(page);
+      });
+    }
 
     // Restore scroll position for the new page directly like a native app (instant jump, zero animation)
     if (page !== 'export-slip') {

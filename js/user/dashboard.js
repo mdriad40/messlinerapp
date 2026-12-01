@@ -327,6 +327,12 @@ const UserDashboard = {
     // Listen to current-month deposits and meals for this user
     this._listenMonthlyData(diningId, userId);
 
+    // Pre-hydrate from cache & start realtime sync for Bazar Duty so opening it has 0ms delay
+    this.initBazarRosterSync(diningId, initialData);
+    if (window.Router && window.Router.currentPage === 'bazarroster') {
+      this.renderBazarRosterPage();
+    }
+
     // Start countdown timer
     this._startCountdown();
   },
@@ -2033,74 +2039,125 @@ const UserDashboard = {
     }
   },
 
-  renderBazarRosterPage() {
-    const container = document.getElementById('brRosterListContainer');
-    if (!container) return;
+  _saveBazarRosterCache(diningId, yearMonth) {
+    if (!diningId || !yearMonth || !this._bazarRosterData) return;
+    try {
+      const payload = {
+        schedule: this._bazarRosterData.schedule || {},
+        weekly: this._bazarRosterData.weekly || {},
+        swipes: this._bazarRosterData.swipes || {},
+        ts: Date.now()
+      };
+      localStorage.setItem(`ml_bazar_roster_v1_${diningId}_${yearMonth}`, JSON.stringify(payload));
+    } catch (_) { }
+  },
 
-    const diningId = Messliner.state?.diningId || this.diningId || Messliner.diningId;
-    if (!diningId) return;
-
-    if (!this._activeBazarRosterTab) this._activeBazarRosterTab = 'schedule';
-    this.switchBazarRosterTab(this._activeBazarRosterTab);
+  initBazarRosterSync(diningId, initialData = null) {
+    const activeDiningId = diningId || Messliner.state?.diningId || this.diningId || Messliner.diningId || (window.__ML_BOOT_MAP && window.__ML_BOOT_MAP.diningId);
+    if (!activeDiningId) return;
 
     const now = new Date();
     const currentYearMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-    // Always fetch latest data and attach realtime listeners
-    if (this._bazarRosterListeningDiningId !== diningId) {
-      this._bazarRosterListeningDiningId = diningId;
+    if (!this._bazarRosterData) this._bazarRosterData = {};
 
+    // Hydrate cached schedule/weekly/swipes instantly from localStorage (0ms)
+    if (!this._bazarRosterCacheLoadedFor || this._bazarRosterCacheLoadedFor !== `${activeDiningId}_${currentYearMonth}`) {
+      this._bazarRosterCacheLoadedFor = `${activeDiningId}_${currentYearMonth}`;
+      try {
+        const raw = localStorage.getItem(`ml_bazar_roster_v1_${activeDiningId}_${currentYearMonth}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            if (parsed.schedule && !this._bazarRosterData.schedule) {
+              this._bazarRosterData.schedule = parsed.schedule;
+              this._bazarRosterData._scheduleLoaded = true;
+            }
+            if (parsed.weekly && !this._bazarRosterData.weekly) {
+              this._bazarRosterData.weekly = parsed.weekly;
+              this._bazarRosterData._weeklyLoaded = true;
+            }
+            if (parsed.swipes && !this._bazarRosterData.swipes) {
+              this._bazarRosterData.swipes = parsed.swipes;
+            }
+          }
+        }
+      } catch (_) { }
+    }
+
+    // Seed users & bazar data immediately from boot payload or active caches
+    if (!this._bazarRosterData.users || Object.keys(this._bazarRosterData.users).length === 0) {
+      const cachedUsers = (initialData && initialData.users) || Messliner.state?.users || this.allUsers || (Messliner.bazar && Messliner.bazar.users);
+      if (cachedUsers && Object.keys(cachedUsers).length > 0) {
+        this._bazarRosterData.users = cachedUsers;
+      }
+    }
+    if (!this._bazarRosterData.bazar || Object.keys(this._bazarRosterData.bazar).length === 0) {
+      const cachedBazar = (initialData && initialData.bazar) || Messliner.state?.bazarData || (Messliner.bazar && Messliner.bazar.rawBazarData);
+      if (cachedBazar && Object.keys(cachedBazar).length > 0) {
+        this._bazarRosterData.bazar = cachedBazar;
+      }
+    }
+
+    if (this._bazarRosterListeningDiningId === activeDiningId) return;
+    if (typeof db === 'undefined') return;
+    this._bazarRosterListeningDiningId = activeDiningId;
+
+    const refreshIfMounted = (includeList = true) => {
+      if (!document.getElementById('brRosterListContainer')) return;
+      if (includeList) this._renderBazarRosterList();
+      if (this._activeBazarRosterTab === 'swipe') {
+        this.renderBazarSwipeView();
+      }
+    };
+
+    db.ref(`dinings/${activeDiningId}/bazarSchedule/${currentYearMonth}`).on('value', snap => {
       if (!this._bazarRosterData) this._bazarRosterData = {};
+      this._bazarRosterData.schedule = snap.val() || {};
+      this._bazarRosterData._scheduleLoaded = true;
+      this._saveBazarRosterCache(activeDiningId, currentYearMonth);
+      refreshIfMounted(true);
+    });
 
-      db.ref(`dinings/${diningId}/bazarSchedule/${currentYearMonth}`).on('value', snap => {
-        if (!this._bazarRosterData) this._bazarRosterData = {};
-        this._bazarRosterData.schedule = snap.val() || {};
-        this._renderBazarRosterList();
-        if (this._activeBazarRosterTab === 'swipe') {
-          this.renderBazarSwipeView();
-        }
-      });
+    db.ref(`dinings/${activeDiningId}/bazarSchedule/weeklyRoutine`).on('value', snap => {
+      if (!this._bazarRosterData) this._bazarRosterData = {};
+      this._bazarRosterData.weekly = snap.val() || {};
+      this._bazarRosterData._weeklyLoaded = true;
+      this._saveBazarRosterCache(activeDiningId, currentYearMonth);
+      refreshIfMounted(true);
+    });
 
-      db.ref(`dinings/${diningId}/bazarSchedule/weeklyRoutine`).on('value', snap => {
-        if (!this._bazarRosterData) this._bazarRosterData = {};
-        this._bazarRosterData.weekly = snap.val() || {};
-        this._renderBazarRosterList();
-        if (this._activeBazarRosterTab === 'swipe') {
-          this.renderBazarSwipeView();
-        }
-      });
+    db.ref(`dinings/${activeDiningId}/users`).on('value', snap => {
+      if (!this._bazarRosterData) this._bazarRosterData = {};
+      this._bazarRosterData.users = snap.val() || {};
+      refreshIfMounted(true);
+    });
 
-      db.ref(`dinings/${diningId}/users`).on('value', snap => {
-        if (!this._bazarRosterData) this._bazarRosterData = {};
-        this._bazarRosterData.users = snap.val() || {};
-        this._renderBazarRosterList();
-        if (this._activeBazarRosterTab === 'swipe') {
-          this.renderBazarSwipeView();
-        }
-      });
+    db.ref(`dinings/${activeDiningId}/bazar`).on('value', snap => {
+      if (!this._bazarRosterData) this._bazarRosterData = {};
+      this._bazarRosterData.bazar = snap.val() || {};
+      refreshIfMounted(true);
+    });
 
-      db.ref(`dinings/${diningId}/bazar`).on('value', snap => {
-        if (!this._bazarRosterData) this._bazarRosterData = {};
-        this._bazarRosterData.bazar = snap.val() || {};
-        this._renderBazarRosterList();
-        if (this._activeBazarRosterTab === 'swipe') {
-          this.renderBazarSwipeView();
-        }
-      });
+    db.ref(`dinings/${activeDiningId}/bazarSwipes`).on('value', snap => {
+      if (!this._bazarRosterData) this._bazarRosterData = {};
+      this._bazarRosterData.swipes = snap.val() || {};
+      this._saveBazarRosterCache(activeDiningId, currentYearMonth);
+      refreshIfMounted(false);
+    });
+  },
 
-      db.ref(`dinings/${diningId}/bazarSwipes`).on('value', snap => {
-        if (!this._bazarRosterData) this._bazarRosterData = {};
-        this._bazarRosterData.swipes = snap.val() || {};
-        if (this._activeBazarRosterTab === 'swipe') {
-          this.renderBazarSwipeView();
-        }
-      });
+  renderBazarRosterPage() {
+    const container = document.getElementById('brRosterListContainer');
+    if (!container) return;
+
+    const diningId = Messliner.state?.diningId || this.diningId || Messliner.diningId || (window.__ML_BOOT_MAP && window.__ML_BOOT_MAP.diningId);
+    if (diningId) {
+      this.initBazarRosterSync(diningId);
     }
 
-    this._renderBazarRosterList();
-    if (this._activeBazarRosterTab === 'swipe') {
-      this.renderBazarSwipeView();
-    }
+    if (!this._activeBazarRosterTab) this._activeBazarRosterTab = 'schedule';
+    this.switchBazarRosterTab(this._activeBazarRosterTab);
   },
 
   _renderBazarRosterList() {
