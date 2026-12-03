@@ -235,6 +235,8 @@ const LedgerModule = {
       newYear -= 1;
     }
     this.currentCycle = `${newYear}-${String(newMonth).padStart(2, '0')}`;
+    this.autoPayPage = 1;
+    this.previousActivityPage = 1;
     this.render();
   },
 
@@ -250,6 +252,8 @@ const LedgerModule = {
       newYear += 1;
     }
     this.currentCycle = `${newYear}-${String(newMonth).padStart(2, '0')}`;
+    this.autoPayPage = 1;
+    this.previousActivityPage = 1;
     this.render();
   },
 
@@ -259,6 +263,7 @@ const LedgerModule = {
   render() {
     this.attachListeners();
     this.renderPaymentMethodsBanner();
+    this.updatePaymentRequestsBadge();
     this.renderPaymentRequestsWidget();
 
     const diningId = this.getDiningId();
@@ -544,37 +549,122 @@ const LedgerModule = {
   },
 
   /**
+   * Identify whether a paymentRequest belongs to the selected month cycle (YYYY-MM)
+   */
+  isRequestInCycle(req, targetMonth) {
+    if (!req) return false;
+    const cycle = targetMonth || this.currentCycle || Utils.currentMonth();
+    if (req.month && /^\d{4}-\d{2}$/.test(req.month)) {
+      return req.month === cycle;
+    }
+    const ts = req.createdAt || req.timestamp || req.approvedAt;
+    if (ts) {
+      const d = new Date(typeof ts === 'number' ? ts : (ts.seconds ? ts.seconds * 1000 : ts));
+      if (!isNaN(d.getTime())) {
+        const [ty, tm] = cycle.split('-').map(Number);
+        return d.getFullYear() === ty && (d.getMonth() + 1) === tm;
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Identify whether a paymentRequest belongs to Auto Pay (bKash Auto)
+   */
+  isAutoPayRequest(req) {
+    if (!req) return false;
+    const method = (req.method || '').toLowerCase();
+    return Boolean(req.isAutoPayment === true || method === 'bkash_auto');
+  },
+
+  /**
+   * Normalized status metadata for Auto Pay UI badges.
+   * Any 'processing' record older than 5 minutes without completion is resolved as 'cancelled'.
+   */
+  getAutoPayStatusMeta(reqOrStatus) {
+    const req = (reqOrStatus && typeof reqOrStatus === 'object') ? reqOrStatus : { status: reqOrStatus };
+    let s = (req.status || 'processing').toLowerCase();
+
+    if (s === 'processing') {
+      const createdAt = Number(req.createdAt) || 0;
+      const STALE_CHECKOUT_MS = 5 * 60 * 1000; // 5 minutes
+      if (!createdAt || (Date.now() - createdAt > STALE_CHECKOUT_MS)) {
+        s = 'cancelled';
+      }
+    }
+
+    if (s === 'approved' || s === 'completed' || s === 'success') {
+      return {
+        key: 'success',
+        label: 'Success',
+        icon: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+      };
+    }
+    if (s === 'cancelled' || s === 'cancel') {
+      return {
+        key: 'cancelled',
+        label: 'Cancelled',
+        icon: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><line x1="8" y1="12" x2="16" y2="12"></line></svg>'
+      };
+    }
+    if (s === 'failed' || s === 'rejected' || s === 'failure') {
+      return {
+        key: 'failed',
+        label: 'Failed',
+        icon: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>'
+      };
+    }
+    return {
+      key: 'processing',
+      label: 'Processing',
+      icon: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>'
+    };
+  },
+
+  /**
    * Render Payment Requests Widget (Expanded Right column)
-   * Separated into 2 distinct sections: Bill Complete Requests & Deposit Requests (Single-line Compact Cards)
+   * Separated into: Bill Complete Requests, Deposit Requests (manual only),
+   * Auto Pay (bKash Auto, max 3 per page with Next/Prev), and Previous Activity (manual history).
    */
   renderPaymentRequestsWidget() {
     const container = document.getElementById('ledgerWidgetPaymentRequestsList');
     if (!container) return;
 
+    const activeCycle = this.currentCycle || Utils.currentMonth();
     const allRequests = Object.entries(this.paymentRequests || {})
       .map(([id, r]) => ({ id, ...r }))
+      .filter(r => this.isRequestInCycle(r, activeCycle))
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-    const billRequests = allRequests.filter(r => r.type === 'bill_payment');
-    const depositRequests = allRequests.filter(r => r.type !== 'bill_payment');
+    const manualRequests = allRequests.filter(r => !this.isAutoPayRequest(r));
+    const autoPayRequests = allRequests.filter(r => this.isAutoPayRequest(r));
 
-    const pendingBillRequests = billRequests.filter(r => r.status === 'pending' || r.status === 'processing');
-    const pendingDepositRequests = depositRequests.filter(r => r.status === 'pending' || r.status === 'processing');
+    const billRequests = manualRequests.filter(r => r.type === 'bill_payment');
+    const depositRequests = manualRequests.filter(r => r.type !== 'bill_payment');
 
-    // Pagination calculation for Previous Activity (6 items per page)
-    const allProcessed = allRequests.filter(r => r.status !== 'pending' && r.status !== 'processing');
+    const pendingBillRequests = billRequests.filter(r => r.status === 'pending');
+    const pendingDepositRequests = depositRequests.filter(r => r.status === 'pending');
+
+    // Pagination calculation for Auto Pay (max 3 items per page)
+    const autoPayPageSize = 3;
+    const autoTotalPages = Math.ceil(autoPayRequests.length / autoPayPageSize) || 1;
+    this.autoPayPage = Math.min(Math.max(1, this.autoPayPage || 1), autoTotalPages);
+    const autoStartIndex = (this.autoPayPage - 1) * autoPayPageSize;
+    const visibleAutoPay = autoPayRequests.slice(autoStartIndex, autoStartIndex + autoPayPageSize);
+
+    // Pagination calculation for Previous Activity (6 items per page, manual requests only)
+    const allProcessed = manualRequests.filter(r => r.status !== 'pending');
     const pageSize = 6;
     const totalPages = Math.ceil(allProcessed.length / pageSize) || 1;
     this.previousActivityPage = Math.min(Math.max(1, this.previousActivityPage || 1), totalPages);
     const startIndex = (this.previousActivityPage - 1) * pageSize;
     const recentProcessed = allProcessed.slice(startIndex, startIndex + pageSize);
 
-    // Helper to render a single compact 1-line card
+    // Helper to render a single compact 1-line card for manual pending requests
     const renderCompactCard = (req) => {
       const isBill = req.type === 'bill_payment';
       const user = Messliner.users?.users?.[req.userId];
       const name = req.userName || user?.name || 'Member';
-      const isProcessing = req.status === 'processing';
 
       return `
         <div class="ledger-widget-req-compact-row ${isBill ? 'bill' : 'deposit'} fade-up" onclick="Messliner.ledger.openReviewModal('${req.id}')">
@@ -582,7 +672,6 @@ const LedgerModule = {
             <div class="member-tia-avatar shrink-0" style="width:32px !important; height:32px !important; font-size:0.8rem !important; flex-shrink:0;">${Utils.initials(name)}</div>
             <div class="ledger-widget-req-compact-name truncate">
               ${name}
-              ${isProcessing ? '<span style="font-size:9px; font-weight:800; background:#fce7f3; color:#be185d; border-radius:4px; padding:1px 5px; margin-left:4px;">Auto</span>' : ''}
             </div>
           </div>
           <div class="flex items-center gap-3 shrink-0">
@@ -593,6 +682,41 @@ const LedgerModule = {
                     onclick="event.stopPropagation(); Messliner.ledger.openReviewModal('${req.id}')">
               Review
             </button>
+          </div>
+        </div>
+      `;
+    };
+
+    // Helper to render a single Auto Pay history item with clear status pill
+    const renderAutoPayCard = (req) => {
+      const isBill = req.type === 'bill_payment';
+      const user = Messliner.users?.users?.[req.userId];
+      const name = req.userName || user?.name || 'Member';
+      const statusMeta = this.getAutoPayStatusMeta(req);
+      const isSuccess = statusMeta.key === 'success';
+      const isMuted = statusMeta.key === 'failed' || statusMeta.key === 'cancelled';
+      const timeStr = req.createdAt
+        ? new Date(req.createdAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+        : 'Recent';
+      const typeLabel = isBill ? 'Bill Pay' : 'Add Money';
+
+      return `
+        <div class="ledger-autopay-row fade-up" onclick="Messliner.ledger.openReviewModal('${req.id}')">
+          <div class="ledger-autopay-left">
+            <div class="member-tia-avatar shrink-0" style="width:30px !important; height:30px !important; font-size:0.75rem !important; flex-shrink:0;">${Utils.initials(name)}</div>
+            <div class="ledger-autopay-info">
+              <div class="ledger-autopay-name">${name}</div>
+              <div class="ledger-autopay-meta">${typeLabel} · ${timeStr}</div>
+            </div>
+          </div>
+          <div class="ledger-autopay-right">
+            <span class="ledger-autopay-amt ${isSuccess ? 'text-emerald-700' : (isMuted ? 'text-slate-400 line-through' : 'text-slate-700')}">
+              ${isBill ? '' : '+'}${Utils.currency(req.amount)}
+            </span>
+            <span class="ledger-autopay-status-pill ${statusMeta.key}" title="Status: ${statusMeta.label}">
+              ${statusMeta.icon}
+              <span>${statusMeta.label}</span>
+            </span>
           </div>
         </div>
       `;
@@ -617,7 +741,7 @@ const LedgerModule = {
           </div>
         </div>
 
-        <!-- SECTION 2: DEPOSIT REQUESTS -->
+        <!-- SECTION 2: DEPOSIT REQUESTS (Manual Requests Only) -->
         <div class="ledger-pv-section">
           <div class="ledger-pv-sec-header">
             <div class="ledger-pv-sec-title">
@@ -634,7 +758,48 @@ const LedgerModule = {
           </div>
         </div>
 
-        <!-- SECTION 3: RECENT ACTIVITY / PREVIOUS REQUESTS -->
+        <!-- SECTION 3: AUTO PAY (bKash Instant Gateway History, 3 items/page) -->
+        <div class="ledger-pv-section">
+          <div class="ledger-pv-sec-header">
+            <div class="ledger-pv-sec-title">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>Auto Pay</span>
+            </div>
+            <span class="ledger-pv-badge autopay">${autoPayRequests.length} bKash</span>
+          </div>
+          <div class="ledger-pv-sec-body">
+            ${visibleAutoPay.length > 0
+        ? visibleAutoPay.map(req => renderAutoPayCard(req)).join('')
+        : `<div class="ledger-pv-sec-empty"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> No auto pay transactions yet</div>`
+      }
+          </div>
+
+          ${autoTotalPages > 1 ? `
+            <div class="ledger-activity-pagination">
+              <button type="button" class="ledger-page-circle-btn prev"
+                      onclick="event.stopPropagation(); Messliner.ledger.setAutoPayPage(${this.autoPayPage - 1})"
+                      ${this.autoPayPage <= 1 ? 'disabled' : ''}
+                      title="Previous 3 items" aria-label="Previous Auto Pay Page">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+              </button>
+              <span class="ledger-page-counter-text">
+                Page ${this.autoPayPage} of ${autoTotalPages}
+              </span>
+              <button type="button" class="ledger-page-circle-btn next"
+                      onclick="event.stopPropagation(); Messliner.ledger.setAutoPayPage(${this.autoPayPage + 1})"
+                      ${this.autoPayPage >= autoTotalPages ? 'disabled' : ''}
+                      title="Next 3 items" aria-label="Next Auto Pay Page">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>
+              </button>
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- SECTION 4: RECENT ACTIVITY / PREVIOUS REQUESTS -->
         ${allProcessed.length > 0 ? `
           <div class="ledger-widget-recent-section fade-up" style="margin-top: 4px;">
             <div class="ledger-widget-recent-header flex items-center justify-between">
@@ -711,12 +876,18 @@ const LedgerModule = {
   },
 
   /**
-   * Set Previous Activity current pagination page
+   * Set Previous Activity & Auto Pay current pagination pages
    */
   previousActivityPage: 1,
+  autoPayPage: 1,
 
   setPrevActivityPage(page) {
     this.previousActivityPage = Math.max(1, page);
+    this.renderPaymentRequestsWidget();
+  },
+
+  setAutoPayPage(page) {
+    this.autoPayPage = Math.max(1, page);
     this.renderPaymentRequestsWidget();
   },
 
@@ -733,6 +904,11 @@ const LedgerModule = {
     if (!bodyEl) return;
 
     const isBill = req.type === 'bill_payment';
+    const isAutoPay = this.isAutoPayRequest(req);
+    const autoMeta = isAutoPay ? this.getAutoPayStatusMeta(req) : null;
+    const effectiveStatus = isAutoPay
+      ? (autoMeta.key === 'success' ? 'approved' : autoMeta.key)
+      : req.status;
     const user = Messliner.users?.users?.[req.userId];
     const name = req.userName || user?.name || 'Member';
     const methodLabel = this.getMethodLabel(req.method);
@@ -747,10 +923,12 @@ const LedgerModule = {
     const billType = memberCount > 1 ? 'Shared Bill' : 'Individual Bill';
 
     if (modalTitleEl) {
-      modalTitleEl.textContent = isBill ? 'Verify Bill Payment' : 'Verify Deposit Request';
+      modalTitleEl.textContent = isAutoPay ? 'Auto Pay History' : (isBill ? 'Verify Bill Payment' : 'Verify Deposit Request');
     }
     if (modalSubEl) {
-      modalSubEl.textContent = isBill ? 'Check bill & transaction details to verify clearance' : 'Verify transaction ID and credit member balance';
+      modalSubEl.textContent = isAutoPay
+        ? 'Instant bKash Auto transaction log and status'
+        : (isBill ? 'Check bill & transaction details to verify clearance' : 'Verify transaction ID and credit member balance');
     }
 
     if (isBill) {
@@ -815,31 +993,37 @@ const LedgerModule = {
           <!-- Payment Status (Clean text without background) -->
           <div class="bill-review-payment-status-row">
             <span class="status-label">Payment Status:</span>
-            <span class="status-val-clean ${req.status}">
-              ${req.status === 'pending' ? `
+            <span class="status-val-clean ${effectiveStatus}">
+              ${effectiveStatus === 'pending' ? `
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:#D97706;">
                   <circle cx="12" cy="12" r="10"></circle>
                   <polyline points="12 6 12 12 16 14"></polyline>
                 </svg>
                 <span style="color:#D97706; font-weight:700;">Pending Approval</span>
-              ` : (req.status === 'approved' ? `
+              ` : (effectiveStatus === 'approved' ? `
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:#059669;">
                   <polyline points="20 6 9 17 4 12"></polyline>
                 </svg>
                 <span style="color:#059669; font-weight:700;">Paid / Collected</span>
+              ` : (effectiveStatus === 'cancelled' ? `
+                <span style="color:#B45309; font-weight:700;">Cancelled</span>
+              ` : (effectiveStatus === 'failed' ? `
+                <span style="color:#DC2626; font-weight:700;">Failed</span>
+              ` : (effectiveStatus === 'processing' ? `
+                <span style="color:#BE185D; font-weight:700;">Processing</span>
               ` : `
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:#DC2626;">
                   <line x1="18" y1="6" x2="6" y2="18"></line>
                   <line x1="6" y1="6" x2="18" y2="18"></line>
                 </svg>
                 <span style="color:#DC2626; font-weight:700;">Rejected</span>
-              `)}
+              `))))}
             </span>
           </div>
 
           <!-- Action Buttons -->
           <div class="ledger-req-actions" style="margin-top:14px;">
-            ${req.status === 'pending' ? `
+            ${!isAutoPay && effectiveStatus === 'pending' ? `
               <button type="button" class="btn btn-secondary ledger-btn-reject-modal" onclick="Messliner.ledger.rejectPaymentRequest('${reqId}')">
                 Reject
               </button>
@@ -847,11 +1031,32 @@ const LedgerModule = {
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
                 <span>Approve & Mark Paid</span>
               </button>
-            ` : `
-              <div class="ledger-review-status-pill-full ${req.status}">
-                ${req.status === 'approved' ? '✓ Bill Paid' : '✕ Rejected Request'}
+            ` : (effectiveStatus === 'processing' ? `
+              <div class="ledger-review-status-pill-full" style="background:#FDF2F8; color:#BE185D; border:1px solid #FBCFE8; flex:1 1 auto; width:auto;">
+                ⚡ Auto Pay Processing
               </div>
-            `}
+            ` : (effectiveStatus === 'cancelled' ? `
+              <div class="ledger-review-status-pill-full" style="background:#FEF3C7; color:#92400E; border:1px solid #FDE68A; flex:1 1 auto; width:auto;">
+                ✕ Payment Cancelled
+              </div>
+            ` : (effectiveStatus === 'failed' ? `
+              <div class="ledger-review-status-pill-full rejected" style="flex:1 1 auto; width:auto;">
+                ✕ Payment Failed
+              </div>
+            ` : `
+              <div class="ledger-review-status-pill-full ${effectiveStatus}" style="flex:1 1 auto; width:auto;">
+                ${effectiveStatus === 'approved' ? '✓ Bill Paid' : '✕ Rejected Request'}
+              </div>
+            `)))}
+            ${isAutoPay ? `
+              <button type="button" class="ledger-autopay-delete-btn" onclick="Messliner.ledger.deleteAutoPayHistory('${reqId}')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+                <span>Delete History</span>
+              </button>
+            ` : ''}
           </div>
         </div>
       `;
@@ -962,8 +1167,8 @@ const LedgerModule = {
           </div>
 
           <!-- Actions Footer -->
-          <div class="deposit-review-actions">
-            ${req.status === 'pending' ? `
+          <div class="deposit-review-actions" style="${isAutoPay ? 'display:flex; align-items:center; gap:8px; flex-wrap:wrap;' : ''}">
+            ${!isAutoPay && effectiveStatus === 'pending' ? `
               <button type="button" class="btn btn-secondary deposit-btn-reject" onclick="Messliner.ledger.rejectPaymentRequest('${reqId}')">
                 Reject
               </button>
@@ -971,19 +1176,32 @@ const LedgerModule = {
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
                 <span>Approve & Credit Balance</span>
               </button>
-            ` : (req.status === 'processing' ? `
-              <div class="deposit-status-pill processing" style="background:#FDF2F8; color:#BE185D; border:1px solid #FCE7F3; padding:10px 16px; border-radius:12px; font-weight:700; text-align:center; font-size:12.5px; width:100%;">
+            ` : (effectiveStatus === 'processing' ? `
+              <div class="deposit-status-pill processing" style="background:#FDF2F8; color:#BE185D; border:1px solid #FCE7F3; padding:10px 14px; border-radius:12px; font-weight:700; text-align:center; font-size:12.5px; flex:1 1 auto; width:auto;">
                 ⚡ bKash Auto Checkout in Progress
               </div>
-            ` : (req.status === 'cancelled' ? `
-              <div class="deposit-status-pill cancelled" style="background:#FEF3C7; color:#92400E; border:1px solid #FDE68A; padding:10px 16px; border-radius:12px; font-weight:700; text-align:center; font-size:12.5px; width:100%;">
-                ✕ Payment Cancelled by Member
+            ` : (effectiveStatus === 'cancelled' ? `
+              <div class="deposit-status-pill cancelled" style="background:#FEF3C7; color:#92400E; border:1px solid #FDE68A; padding:10px 14px; border-radius:12px; font-weight:700; text-align:center; font-size:12.5px; flex:1 1 auto; width:auto;">
+                ✕ Payment Cancelled / Incomplete
+              </div>
+            ` : (effectiveStatus === 'failed' ? `
+              <div class="deposit-status-pill rejected" style="flex:1 1 auto; width:auto;">
+                ✕ Auto Payment Failed
               </div>
             ` : `
-              <div class="deposit-status-pill ${req.status}">
-                ${req.status === 'approved' ? '✓ Approved & Credited to Balance' : '✕ Request Rejected'}
+              <div class="deposit-status-pill ${effectiveStatus}" style="flex:1 1 auto; width:auto;">
+                ${effectiveStatus === 'approved' ? '✓ Approved & Credited to Balance' : '✕ Request Rejected'}
               </div>
-            `))}
+            `)))}
+            ${isAutoPay ? `
+              <button type="button" class="ledger-autopay-delete-btn" onclick="Messliner.ledger.deleteAutoPayHistory('${reqId}')">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+                <span>Delete History</span>
+              </button>
+            ` : ''}
           </div>
         </div>
       `;
@@ -2446,7 +2664,10 @@ const LedgerModule = {
   updatePaymentRequestsBadge() {
     const badge = document.getElementById('ledgerPendingReqBadge');
     if (!badge) return;
-    const pendingCount = Object.values(this.paymentRequests || {}).filter(r => r && r.status === 'pending').length;
+    const activeCycle = this.currentCycle || Utils.currentMonth();
+    const pendingCount = Object.values(this.paymentRequests || {})
+      .filter(r => r && !this.isAutoPayRequest(r) && r.status === 'pending' && this.isRequestInCycle(r, activeCycle))
+      .length;
     if (pendingCount > 0) {
       badge.textContent = pendingCount;
       badge.style.display = 'inline-flex';
@@ -2470,17 +2691,21 @@ const LedgerModule = {
     const container = document.getElementById('ledgerPaymentRequestsList');
     if (!container) return;
 
-    const allRequests = Object.entries(this.paymentRequests || {}).map(([id, r]) => ({
-      id,
-      ...r
-    })).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const activeCycle = this.currentCycle || Utils.currentMonth();
+    const allRequests = Object.entries(this.paymentRequests || {})
+      .map(([id, r]) => ({ id, ...r }))
+      .filter(r => this.isRequestInCycle(r, activeCycle))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-    const billRequests = allRequests.filter(r => r.type === 'bill_payment');
-    const depositRequests = allRequests.filter(r => r.type !== 'bill_payment');
+    const manualRequests = allRequests.filter(r => !this.isAutoPayRequest(r));
+    const autoPayRequests = allRequests.filter(r => this.isAutoPayRequest(r));
+
+    const billRequests = manualRequests.filter(r => r.type === 'bill_payment');
+    const depositRequests = manualRequests.filter(r => r.type !== 'bill_payment');
 
     const pendingBill = billRequests.filter(r => r.status === 'pending');
     const pendingDeposit = depositRequests.filter(r => r.status === 'pending');
-    const processed = allRequests.filter(r => r.status !== 'pending');
+    const processed = manualRequests.filter(r => r.status !== 'pending');
 
     if (allRequests.length === 0) {
       container.innerHTML = `
@@ -2609,7 +2834,48 @@ const LedgerModule = {
       }).join('');
     }
 
-    // 3. Processed Past Requests
+    // 3. Auto Pay History
+    if (autoPayRequests.length > 0) {
+      html += `
+        <div class="ledger-requests-sec-header flex items-center justify-between" style="${(pendingBill.length > 0 || pendingDeposit.length > 0) ? 'margin-top:22px;' : ''}">
+          <span>⚡ Auto Pay (${autoPayRequests.length})</span>
+          <span class="ledger-pv-badge autopay">bKash Instant</span>
+        </div>
+      `;
+      html += autoPayRequests.slice(0, 15).map(req => {
+        const isBillPay = req.type === 'bill_payment';
+        const statusMeta = this.getAutoPayStatusMeta(req);
+        const isSuccess = statusMeta.key === 'success';
+        const dateStr = req.createdAt ? new Date(req.createdAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : 'Recently';
+
+        return `
+          <div class="ledger-req-card processed ${req.status}">
+            <div class="ledger-req-top">
+              <div class="ledger-req-user">
+                <span class="ledger-req-name">${req.userName || 'Member'}</span>
+                <span class="ledger-req-method-badge bkash">BKASH AUTO</span>
+                <span class="ledger-widget-req-type-pill ${isBillPay ? 'bill' : 'deposit'}">${isBillPay ? 'Bill Clear' : 'Deposit'}</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="ledger-req-amount ${isSuccess ? 'positive' : 'rejected'}">
+                  ${isBillPay ? '' : '+'}${Utils.currency(req.amount)}
+                </span>
+                <span class="ledger-autopay-status-pill ${statusMeta.key}">
+                  ${statusMeta.icon}
+                  <span>${statusMeta.label}</span>
+                </span>
+              </div>
+            </div>
+            <div class="ledger-req-meta-row">
+              <span>Date: ${dateStr}</span>
+              ${req.trxId ? `<span>TrxID: <code class="ledger-req-trx" title="Click to copy" onclick="Messliner.ledger.copyBillId('${req.trxId}', event)">${req.trxId}</code></span>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // 4. Processed Past Requests (Manual)
     if (processed.length > 0) {
       html += `<div class="ledger-requests-sec-header" style="margin-top:22px;">Past History (${processed.length})</div>`;
       html += processed.slice(0, 15).map(req => {
@@ -2750,6 +3016,57 @@ const LedgerModule = {
     } else {
       this.closeConfirmActionModal();
     }
+  },
+
+  /**
+   * Delete a single Auto Pay history entry from paymentRequests (Auto Pay only)
+   */
+  deleteAutoPayHistory(reqId) {
+    const req = this.paymentRequests?.[reqId];
+    if (!req || !this.isAutoPayRequest(req)) return;
+
+    const diningId = this.getDiningId();
+    if (!diningId) {
+      Notifications.toast('error', 'Error', 'Active Mess ID not found.');
+      return;
+    }
+
+    const isBillPay = req.type === 'bill_payment';
+    const user = Messliner.users?.users?.[req.userId];
+    const name = req.userName || user?.name || 'Member';
+    const statusMeta = this.getAutoPayStatusMeta(req);
+
+    this.showActionConfirm({
+      type: 'reject',
+      title: 'Delete Auto Pay History?',
+      message: `This will remove this ${statusMeta.label.toLowerCase()} Auto Pay log entry from history. Member account balances will not be affected.`,
+      userName: name,
+      metaLabel: 'Transaction:',
+      subtext: `${isBillPay ? 'Bill Pay' : 'Add Money'} · ${statusMeta.label}`,
+      typeBadge: {
+        label: 'Auto Pay',
+        class: isBillPay ? 'bill' : 'deposit'
+      },
+      amount: (isBillPay ? '' : '+') + Utils.currency(req.amount),
+      actionBtnText: 'Delete History',
+      onConfirm: async () => {
+        try {
+          await db.ref(`dinings/${diningId}/paymentRequests/${reqId}`).remove();
+          if (this.paymentRequests) {
+            delete this.paymentRequests[reqId];
+          }
+          closeModal('ledgerReviewSingleModal');
+          this.renderPaymentRequestsWidget();
+          if (document.getElementById('ledgerPaymentRequestsModal')?.classList.contains('active')) {
+            this.renderPaymentRequestsUI();
+          }
+          Notifications.toast('success', 'History Deleted', 'Auto Pay history entry removed.');
+        } catch (err) {
+          console.error('[Ledger] Delete Auto Pay history error:', err);
+          Notifications.toast('error', 'Error', 'Failed to delete Auto Pay history.');
+        }
+      }
+    });
   },
 
   /**

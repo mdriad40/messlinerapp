@@ -43,7 +43,7 @@ const AIControlModule = {
   async _callGemini(prompt, systemInstruction, responseSchema = null) {
     // 1. Try Supabase Cloud Edge Function (Secure Proxy - No API Keys exposed in browser)
     const proxyUrl = (window.__ENV__?.FUNCTIONS?.geminiProxy) || "https://pgnjvtmofglkjplotrha.supabase.co/functions/v1/gemini-proxy";
-    const anonKey = (window.__ENV__?.SUPABASE_ANON_KEY) || "";
+    const anonKey = (window.__ENV__?.SUPABASE_ANON_KEY) || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBnbmp2dG1vZmdsa2pwbG90cmhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc0MTQxMzcsImV4cCI6MjEwMjk5MDEzN30.qqJR5ob2_3g-yRi0-_uOvgfemjMy6UuzjcKth5_QbC0";
 
     let token = null;
     try {

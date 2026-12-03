@@ -3053,6 +3053,18 @@ const UserBillsModule = {
       }
     } catch (err) {
       console.error('[UserBills] payWithBkashAuto error:', err);
+      if (typeof db !== 'undefined' && diningId && paymentRequestId) {
+        const failUpdate = {
+          status: 'failed',
+          failReason: err?.message || 'Gateway connection failed',
+          failedAt: firebase.database.ServerValue.TIMESTAMP || Date.now()
+        };
+        db.ref(`dinings/${diningId}/paymentRequests/${paymentRequestId}`).update(failUpdate).catch(() => {});
+        if (this.paymentRequests && this.paymentRequests[paymentRequestId]) {
+          this.paymentRequests[paymentRequestId].status = 'failed';
+          this.paymentRequests[paymentRequestId].failReason = failUpdate.failReason;
+        }
+      }
       if (typeof Notifications !== 'undefined' && Notifications.toast) {
         Notifications.toast('error', 'Payment Error', err.message || 'Failed to initiate bKash checkout.');
       } else {
@@ -3158,6 +3170,18 @@ const UserBillsModule = {
       }
     } catch (err) {
       console.error('[UserBills] payBillWithBkashAuto error:', err);
+      if (typeof db !== 'undefined' && diningId && paymentRequestId) {
+        const failUpdate = {
+          status: 'failed',
+          failReason: err?.message || 'Gateway connection failed',
+          failedAt: firebase.database.ServerValue.TIMESTAMP || Date.now()
+        };
+        db.ref(`dinings/${diningId}/paymentRequests/${paymentRequestId}`).update(failUpdate).catch(() => {});
+        if (this.paymentRequests && this.paymentRequests[paymentRequestId]) {
+          this.paymentRequests[paymentRequestId].status = 'failed';
+          this.paymentRequests[paymentRequestId].failReason = failUpdate.failReason;
+        }
+      }
       if (typeof Notifications !== 'undefined' && Notifications.toast) {
         Notifications.toast('error', 'Payment Error', err.message || 'Failed to initiate bKash checkout.');
       } else {

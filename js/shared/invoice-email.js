@@ -6,9 +6,12 @@
 (function () {
   'use strict';
 
+  const DEFAULT_SUPABASE_URL = 'https://pgnjvtmofglkjplotrha.supabase.co';
+  const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBnbmp2dG1vZmdsa2pwbG90cmhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc0MTQxMzcsImV4cCI6MjEwMjk5MDEzN30.qqJR5ob2_3g-yRi0-_uOvgfemjMy6UuzjcKth5_QbC0';
+
   const BREVO_CONFIG = {
     // Edge Function Relay Endpoint (Keeps Brevo Master API Key 100% hidden on server)
-    edgeEndpoint: (window.__ENV__ && window.__ENV__.SUPABASE_URL) ? `${window.__ENV__.SUPABASE_URL}/functions/v1/send-invoice` : null,
+    edgeEndpoint: `${(window.__ENV__ && window.__ENV__.SUPABASE_URL) || DEFAULT_SUPABASE_URL}/functions/v1/send-invoice`,
     defaultSenderName: 'Messliner',
     defaultSenderEmail: (window.__ENV__ && window.__ENV__.BREVO_SENDER_EMAIL) || 'noreply@messliner.com'
   };
@@ -226,7 +229,9 @@
     const subject = options.subject || `Subscription Confirmed — ${orderData.planName || 'Messliner Pro'}`;
     const htmlBody = buildConfirmationEmailHtml(orderData);
 
-    const edgeUrl = options.endpoint || BREVO_CONFIG.edgeEndpoint || (window.__ENV__?.SUPABASE_URL ? `${window.__ENV__.SUPABASE_URL}/functions/v1/send-invoice` : null);
+    const supabaseUrl = (window.__ENV__?.SUPABASE_URL || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
+    const anonKey = window.__ENV__?.SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY;
+    const edgeUrl = options.endpoint || BREVO_CONFIG.edgeEndpoint || `${supabaseUrl}/functions/v1/send-invoice`;
 
     if (!edgeUrl) {
       console.warn('[Confirmation Email] Supabase Edge Function send-invoice endpoint not configured.');
@@ -238,7 +243,8 @@
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'apikey': window.__ENV__?.SUPABASE_ANON_KEY || ''
+          'apikey': anonKey,
+          'Authorization': `Bearer ${anonKey}`
         },
         body: JSON.stringify({
           orderData: orderData,

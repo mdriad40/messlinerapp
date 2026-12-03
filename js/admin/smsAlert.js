@@ -1109,7 +1109,7 @@ const SMSAlertModule = {
   async _sendSMS(apiKey, senderId, number, message) {
     // 1. Try Supabase Cloud Edge Function (Secure & Hidden API Keys)
     const proxyUrl = (window.__ENV__?.FUNCTIONS?.sendSms) || "https://pgnjvtmofglkjplotrha.supabase.co/functions/v1/send-sms";
-    const anonKey = (window.__ENV__?.SUPABASE_ANON_KEY) || "";
+    const anonKey = (window.__ENV__?.SUPABASE_ANON_KEY) || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBnbmp2dG1vZmdsa2pwbG90cmhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc0MTQxMzcsImV4cCI6MjEwMjk5MDEzN30.qqJR5ob2_3g-yRi0-_uOvgfemjMy6UuzjcKth5_QbC0";
 
     let token = null;
     try {

@@ -47,6 +47,65 @@ interface PaymentPayload {
   };
 }
 
+const LOCK_TTL_MS = 60_000;
+
+function isValidPaymentKey(id: string): boolean {
+  return /^[A-Za-z0-9_-]{5,120}$/.test(id);
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getRtdbWithEtag(url: string): Promise<{ data: any; etag: string | null }> {
+  const res = await fetch(url, {
+    headers: { "X-Firebase-ETag": "true" }
+  });
+  const etag = res.headers.get("ETag");
+  const data = res.ok ? await res.json() : null;
+  return { data, etag };
+}
+
+async function releasePaymentLock(processedUrl: string): Promise<void> {
+  try {
+    await fetch(processedUrl, { method: "DELETE" });
+  } catch (_) {}
+}
+
+/**
+ * Atomically increments a numeric RTDB field using ETag Compare-And-Swap
+ * so concurrent balance updates can never overwrite one another.
+ */
+async function atomicIncrementRtdbNumber(fieldUrl: string, delta: number): Promise<number> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const { data, etag } = await getRtdbWithEtag(fieldUrl);
+    const currentVal = typeof data === "number" ? data : (parseFloat(String(data)) || 0);
+    const nextVal = Math.round((currentVal + delta) * 100) / 100;
+
+    const putHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (etag) {
+      putHeaders["If-Match"] = etag;
+    }
+
+    const putRes = await fetch(fieldUrl, {
+      method: "PUT",
+      headers: putHeaders,
+      body: JSON.stringify(nextVal)
+    });
+
+    if (putRes.ok) {
+      return nextVal;
+    }
+    if (putRes.status === 412) {
+      await sleep(80 + attempt * 50);
+      continue;
+    }
+    const errText = await putRes.text().catch(() => "");
+    throw new Error(`Atomic balance update failed (${putRes.status}): ${errText}`);
+  }
+  throw new Error("Atomic balance update failed after multiple concurrent retries");
+}
+
 async function grantToken(): Promise<string> {
   if (!BKASH_APP_KEY || !BKASH_APP_SECRET || !BKASH_USERNAME || !BKASH_PASSWORD) {
     throw new Error("Missing bKash credentials in Supabase environment secrets (BKASH_APP_KEY, BKASH_APP_SECRET, BKASH_USERNAME, BKASH_PASSWORD)");
@@ -101,31 +160,114 @@ serve(async (req) => {
 
     const requestedAmount = parseFloat(String(amount)) || 0;
     const cleanPaymentId = paymentID.trim();
+    if (!isValidPaymentKey(cleanPaymentId)) {
+      return new Response(
+        JSON.stringify({ error: "Invalid paymentID format" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const isSubscriptionType = typeof type === "string" && (type.startsWith("subscription") || type === "pro_preorder");
+    const isSupportedType = isSubscriptionType || type === "sms_recharge" || type === "member_deposit" || type === "bill_payment";
+    if (!isSupportedType) {
+      return new Response(
+        JSON.stringify({ error: "Unsupported payment type" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if ((type === "sms_recharge" || type === "member_deposit" || type === "bill_payment") && !diningId) {
+      return new Response(
+        JSON.stringify({ error: `Missing diningId for ${type}` }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (type === "member_deposit" && !metadata?.userId) {
+      return new Response(
+        JSON.stringify({ error: "Missing userId in payment metadata" }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     const primaryAuthQuery = FIREBASE_DB_SECRET ? `?auth=${encodeURIComponent(FIREBASE_DB_SECRET)}` : "";
     const adminAuthQuery = ADMIN_FIREBASE_DB_SECRET ? `?auth=${encodeURIComponent(ADMIN_FIREBASE_DB_SECRET)}` : (FIREBASE_DB_SECRET ? `?auth=${encodeURIComponent(FIREBASE_DB_SECRET)}` : "");
 
-    // 2. Anti-Replay Safeguard: Check if transaction was already fulfilled
-    const checkReplayUrl = `${FIREBASE_RTDB_URL}/processedPayments/${cleanPaymentId}.json${primaryAuthQuery}`;
-    try {
-      const replayCheckRes = await fetch(checkReplayUrl);
-      if (replayCheckRes.ok) {
-        const existing = await replayCheckRes.json();
-        if (existing && existing.status === "completed") {
-          return new Response(
-            JSON.stringify({
-              success: true,
-              alreadyProcessed: true,
-              message: "Payment has already been completed.",
-              trxID: existing.trxID,
-              amount: existing.amount,
-              updatedBalance: existing.updatedBalance || 0
-            }),
-            { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
+    // 2. Atomic Anti-Replay Safeguard (Compare-And-Swap Lock BEFORE bKash Execute & Fulfillment)
+    const processedUrl = `${FIREBASE_RTDB_URL}/processedPayments/${cleanPaymentId}.json${primaryAuthQuery}`;
+    let lockAcquired = false;
+
+    const alreadyCompletedResponse = (existing: any) => new Response(
+      JSON.stringify({
+        success: true,
+        alreadyProcessed: true,
+        message: "Payment has already been completed.",
+        trxID: existing.trxID,
+        amount: existing.amount,
+        updatedBalance: existing.updatedBalance || 0
+      }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+
+    const { data: existingRecord, etag: initialEtag } = await getRtdbWithEtag(processedUrl);
+    if (existingRecord && existingRecord.status === "completed") {
+      return alreadyCompletedResponse(existingRecord);
+    }
+
+    if (existingRecord && existingRecord.status === "processing" && (Date.now() - (existingRecord.lockedAt || 0) < LOCK_TTL_MS)) {
+      await sleep(1500);
+      const { data: recheck } = await getRtdbWithEtag(processedUrl);
+      if (recheck && recheck.status === "completed") {
+        return alreadyCompletedResponse(recheck);
       }
-    } catch (_) {}
+      return new Response(
+        JSON.stringify({
+          success: false,
+          processing: true,
+          error: "Payment verification is already in progress. Please wait a moment and refresh."
+        }),
+        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    const claimHeaders: Record<string, string> = { "Content-Type": "application/json" };
+    if (initialEtag) {
+      claimHeaders["If-Match"] = initialEtag;
+    }
+
+    const claimRes = await fetch(processedUrl, {
+      method: "PUT",
+      headers: claimHeaders,
+      body: JSON.stringify({
+        paymentID: cleanPaymentId,
+        status: "processing",
+        type: type,
+        diningId: diningId || null,
+        lockedAt: Date.now()
+      })
+    });
+
+    if (claimRes.status === 412) {
+      await sleep(1500);
+      const { data: recheck } = await getRtdbWithEtag(processedUrl);
+      if (recheck && recheck.status === "completed") {
+        return alreadyCompletedResponse(recheck);
+      }
+      return new Response(
+        JSON.stringify({
+          success: false,
+          processing: true,
+          error: "Payment verification is already in progress. Please wait a moment and refresh."
+        }),
+        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (!claimRes.ok) {
+      const claimErr = await claimRes.text().catch(() => "");
+      throw new Error(`Failed to acquire atomic payment lock (${claimRes.status}): ${claimErr}`);
+    }
+    lockAcquired = true;
 
     // 3. Official bKash Payment Execution & Verification (Server-to-Server)
     let verifiedTrxID = (trxID || "").trim();
@@ -176,6 +318,7 @@ serve(async (req) => {
           verifiedTrxID = queryData.trxID;
           verifiedAmount = parseFloat(queryData.amount) || requestedAmount;
         } else {
+          if (lockAcquired) await releasePaymentLock(processedUrl);
           return new Response(
             JSON.stringify({
               success: false,
@@ -186,6 +329,7 @@ serve(async (req) => {
           );
         }
       } else {
+        if (lockAcquired) await releasePaymentLock(processedUrl);
         return new Response(
           JSON.stringify({
             success: false,
@@ -196,6 +340,7 @@ serve(async (req) => {
         );
       }
     } catch (bErr: any) {
+      if (lockAcquired) await releasePaymentLock(processedUrl);
       console.error("[verify-payment] bKash Execution Error:", bErr.message);
       return new Response(
         JSON.stringify({
@@ -207,6 +352,7 @@ serve(async (req) => {
     }
 
     if (!isGatewayVerified) {
+      if (lockAcquired) await releasePaymentLock(processedUrl);
       return new Response(
         JSON.stringify({
           success: false,
@@ -273,6 +419,7 @@ serve(async (req) => {
       // ── Strict Price & Amount Validation Guard (Prevents Client-Side Plan Tampering) ──
       // Allow max 1 BDT leeway for rounding differences, never grant yearly on monthly payment
       if (verifiedAmount < (requiredPrice - 1)) {
+        if (lockAcquired) await releasePaymentLock(processedUrl);
         return new Response(
           JSON.stringify({
             success: false,
@@ -505,19 +652,16 @@ serve(async (req) => {
         );
       }
 
-      const cfgUrl = `${FIREBASE_RTDB_URL}/dinings/${diningId}/smsConfig.json${primaryAuthQuery}`;
-      const cfgRes = await fetch(cfgUrl);
-      const cfgData = cfgRes.ok ? (await cfgRes.json()) || {} : {};
-      const currentBalance = parseFloat(cfgData.smsBalance) || 0;
+      // 1. Atomically increment SMS Balance using Firebase ETag CAS
+      updatedBalance = await atomicIncrementRtdbNumber(
+        `${FIREBASE_RTDB_URL}/dinings/${diningId}/smsConfig/smsBalance.json${primaryAuthQuery}`,
+        verifiedAmount
+      );
 
-      updatedBalance = currentBalance + verifiedAmount;
-
-      // 1. Update SMS Balance & Fulfillment Stamp in RTDB with master secret query
       await fetch(`${FIREBASE_RTDB_URL}/dinings/${diningId}/smsConfig.json${primaryAuthQuery}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          smsBalance: updatedBalance,
           isServerFulfillment: true,
           lastRecharge: {
             amount: verifiedAmount,
@@ -590,18 +734,20 @@ serve(async (req) => {
         : verifiedAmount;
       const gatewayFee = feeFromMeta > 0 ? feeFromMeta : Math.max(0, verifiedAmount - depositAmount);
 
-      // 1. Fetch current user totalDeposit from RTDB
+      // 1. Fetch user profile metadata (for name/email/phone)
       const userRes = await fetch(`${FIREBASE_RTDB_URL}/dinings/${diningId}/users/${userId}.json${primaryAuthQuery}`);
       const userData = userRes.ok ? (await userRes.json()) || {} : {};
-      const currentDeposit = parseFloat(userData.totalDeposit) || 0;
-      updatedBalance = currentDeposit + depositAmount;
 
-      // 2. Atomically update user totalDeposit (Server Single Source of Truth)
+      // 2. Atomically increment user totalDeposit using Firebase ETag CAS (Zero Overwrite)
+      updatedBalance = await atomicIncrementRtdbNumber(
+        `${FIREBASE_RTDB_URL}/dinings/${diningId}/users/${userId}/totalDeposit.json${primaryAuthQuery}`,
+        depositAmount
+      );
+
       await fetch(`${FIREBASE_RTDB_URL}/dinings/${diningId}/users/${userId}.json${primaryAuthQuery}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          totalDeposit: updatedBalance,
           lastDepositAt: Date.now(),
           lastDepositAmount: depositAmount,
           lastPaymentID: cleanPaymentId,

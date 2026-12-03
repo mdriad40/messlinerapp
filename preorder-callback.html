@@ -180,7 +180,8 @@
         let verifiedTrx = trxID;
         let verifiedAmount = orderAmount;
 
-        // Perform server/gateway payment verification
+        // Perform strict server-side payment verification
+        let serverVerified = false;
         if (window.MesslinerPayment && paymentID) {
           try {
             const verifyResult = await window.MesslinerPayment.verifyAndFulfill({
@@ -198,7 +199,11 @@
               }
             });
 
-            if (!verifyResult.success && !verifyResult.alreadyProcessed) {
+            if (verifyResult && (verifyResult.success || verifyResult.alreadyProcessed)) {
+              serverVerified = true;
+              if (verifyResult.trxID) verifiedTrx = verifyResult.trxID;
+              if (verifyResult.amount) verifiedAmount = verifyResult.amount;
+            } else {
               stateLoading.classList.add("hidden");
               stateFailure.classList.remove("hidden");
               stateFailure.innerHTML = `
@@ -210,7 +215,7 @@
                     Payment Verification Failed
                   </span>
                   <h1 class="text-2xl font-black text-slate-900 tracking-tight">Verification Incomplete</h1>
-                  <p class="text-xs sm:text-sm text-slate-500 mt-2 max-w-md">${verifyResult.error || 'The payment could not be authenticated with the payment gateway.'}</p>
+                  <p class="text-xs sm:text-sm text-slate-500 mt-2 max-w-md">${(verifyResult && verifyResult.error) || 'The payment could not be authenticated with the payment gateway.'}</p>
                   <div class="w-full mt-6">
                     <a href="index.html" class="inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl text-white font-bold text-xs bg-slate-900 hover:bg-slate-800 shadow-md transition-all">
                       <i data-lucide="arrow-left" class="h-4 w-4"></i>
@@ -222,37 +227,40 @@
               initIcons();
               return;
             }
-
-            if (verifyResult.trxID) verifiedTrx = verifyResult.trxID;
-            if (verifyResult.amount) verifiedAmount = verifyResult.amount;
           } catch (vErr) {
-            console.warn("[Messliner Pro Callback] Verification notice:", vErr);
+            console.warn("[Messliner Pro Callback] Verification error:", vErr);
           }
+        }
+
+        if (!serverVerified) {
+          stateLoading.classList.add("hidden");
+          stateFailure.classList.remove("hidden");
+          stateFailure.innerHTML = `
+            <div class="flex flex-col items-center text-center">
+              <div class="w-16 h-16 rounded-full bg-rose-50 border-2 border-rose-300 text-rose-600 flex items-center justify-center mb-4 animate-pop shadow-lg">
+                <i data-lucide="shield-alert" class="h-10 w-10 stroke-[2.5]"></i>
+              </div>
+              <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold mb-2">
+                Payment Verification Failed
+              </span>
+              <h1 class="text-2xl font-black text-slate-900 tracking-tight">Verification Incomplete</h1>
+              <p class="text-xs sm:text-sm text-slate-500 mt-2 max-w-md">Missing paymentID or server verification failed. No order was confirmed.</p>
+              <div class="w-full mt-6">
+                <a href="index.html" class="inline-flex items-center justify-center gap-2 py-3 px-6 rounded-xl text-white font-bold text-xs bg-slate-900 hover:bg-slate-800 shadow-md transition-all">
+                  <i data-lucide="arrow-left" class="h-4 w-4"></i>
+                  <span>Return to Home</span>
+                </a>
+              </div>
+            </div>
+          `;
+          initIcons();
+          return;
         }
 
         try {
           const alreadyProcessed = localStorage.getItem(dedupeKey);
           if (!alreadyProcessed) {
-            // Save pre-order to Firebase database if not already handled by verifyAndFulfill
-            if (typeof db !== "undefined" && db.ref) {
-              await db.ref("preorders").push({
-                plan: "Messliner Pro Annual (Pre-Order)",
-                amount: verifiedAmount,
-                name: custName,
-                phone: custPhone,
-                email: custEmail,
-                messName: custMess,
-                trxID: verifiedTrx || ("BKASH_" + Date.now()),
-                paymentID: paymentID || "",
-                invoiceNo: invoiceNo,
-                status: "paid",
-                verified: true,
-                createdAt: (typeof firebase !== "undefined" && firebase.database && firebase.database.ServerValue)
-                  ? firebase.database.ServerValue.TIMESTAMP
-                  : Date.now()
-              });
-            }
-
+            // Order is already persisted server-side in verify-payment; only clean local pending state
             localStorage.setItem(dedupeKey, "1");
             localStorage.removeItem("ml_pending_pro_preorder");
             localStorage.removeItem("ml_pending_bkash_recharge");
