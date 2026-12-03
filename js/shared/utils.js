@@ -28,18 +28,22 @@ window.closeModal = function (id) {
   if (typeof window === 'undefined') return;
 
   let rafId = null;
+
   function updateKeyboardState() {
     if (!window.visualViewport) return;
     const vv = window.visualViewport;
     const windowH = window.innerHeight;
-    const keyboardHeight = Math.max(0, Math.round(windowH - vv.height));
+    const rawKb = Math.max(0, Math.round(windowH - vv.height - (vv.offsetTop || 0)));
+    const nextKb = rawKb > 90 ? rawKb : 0;
+    const nextVal = nextKb + 'px';
 
-    if (keyboardHeight > 90) {
-      document.documentElement.style.setProperty('--kb-height', keyboardHeight + 'px');
-      document.body.classList.add('keyboard-open');
-    } else {
-      document.documentElement.style.setProperty('--kb-height', '0px');
-      document.body.classList.remove('keyboard-open');
+    if (document.documentElement.style.getPropertyValue('--kb-height') !== nextVal) {
+      document.documentElement.style.setProperty('--kb-height', nextVal);
+      if (nextKb > 0) {
+        document.body.classList.add('keyboard-open');
+      } else {
+        document.body.classList.remove('keyboard-open');
+      }
     }
   }
 
@@ -48,24 +52,29 @@ window.closeModal = function (id) {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(updateKeyboardState);
     });
-    window.visualViewport.addEventListener('scroll', () => {
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(updateKeyboardState);
-    });
   }
 
-  // Smoothly center input within modal without body jitter when focused
+  // Keep focused input visible inside modal-body without triggering smooth-scroll jitter during WebView resize
   document.addEventListener('focusin', (e) => {
     const target = e.target;
     if (!target || !['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
     const modal = target.closest('.modal-overlay.active');
     if (!modal) return;
+    const modalBody = target.closest('.modal-body');
 
     setTimeout(() => {
       try {
-        target.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        if (modalBody) {
+          const bodyRect = modalBody.getBoundingClientRect();
+          const inputRect = target.getBoundingClientRect();
+          if (inputRect.bottom > bodyRect.bottom - 12 || inputRect.top < bodyRect.top + 12) {
+            target.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+          }
+        } else {
+          target.scrollIntoView({ behavior: 'auto', block: 'nearest', inline: 'nearest' });
+        }
       } catch (_) { }
-    }, 100);
+    }, 260);
   });
 })();
 

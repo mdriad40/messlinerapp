@@ -288,7 +288,10 @@
 
   window.addEventListener('hashchange', () => sync());
   window.addEventListener('popstate', () => sync());
-  window.addEventListener('resize', debouncedSync, { passive: true });
+  window.addEventListener('resize', () => {
+    if (document.querySelector('.modal-overlay.active')) return;
+    debouncedSync();
+  }, { passive: true });
 
   document.addEventListener('DOMContentLoaded', () => {
     checkNativeEnvironment();

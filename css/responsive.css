@@ -4383,6 +4383,12 @@ body.dark-theme .more-sheet-action-btn:active {
   }
 
   /* ── Mobile Native-App Keyboard & Bottom Sheet Smooth Lift ───────── */
+  .modal-overlay {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(15, 23, 42, 0.56) !important;
+  }
+
   #depositModal.modal-overlay,
   #bazarModal.modal-overlay,
   #deductModal.modal-overlay,
@@ -4395,6 +4401,7 @@ body.dark-theme .more-sheet-action-btn:active {
     justify-content: center !important;
     padding: 0 !important;
     overscroll-behavior: contain !important;
+    height: 100% !important;
   }
 
   #depositModal .bazar-modal-dialog,
@@ -4409,11 +4416,14 @@ body.dark-theme .more-sheet-action-btn:active {
     margin: 0 !important;
     border-radius: 26px 26px 0 0 !important;
     border-bottom: none !important;
-    max-height: calc(100dvh - var(--kb-height, 0px) - 16px) !important;
-    bottom: var(--kb-height, 0px) !important;
+    max-height: calc(100% - var(--kb-height, 0px) - 12px) !important;
+    bottom: 0 !important;
     position: relative !important;
-    transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), bottom 0.24s cubic-bezier(0.16, 1, 0.3, 1), max-height 0.24s cubic-bezier(0.16, 1, 0.3, 1) !important;
-    will-change: transform, bottom, max-height;
+    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    will-change: transform;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    contain: layout style;
     display: flex !important;
     flex-direction: column !important;
     overflow: hidden !important;
@@ -4426,7 +4436,7 @@ body.dark-theme .more-sheet-action-btn:active {
   #addMoneyModal:not(.active) .add-money-modal-dialog,
   #payBillModal:not(.active) .pay-bill-modal-dialog,
   #userDueLimitModal:not(.active) .due-limit-modal-dialog {
-    transform: translateY(100%) !important;
+    transform: translate3d(0, 100%, 0) !important;
   }
 
   #depositModal.active .bazar-modal-dialog,
@@ -4436,7 +4446,17 @@ body.dark-theme .more-sheet-action-btn:active {
   #addMoneyModal.active .add-money-modal-dialog,
   #payBillModal.active .pay-bill-modal-dialog,
   #userDueLimitModal.active .due-limit-modal-dialog {
-    transform: translateY(0) !important;
+    transform: translate3d(0, calc(-1 * var(--kb-height, 0px)), 0) !important;
+  }
+
+  body.keyboard-open #depositModal.active .bazar-modal-dialog,
+  body.keyboard-open #bazarModal.active .bazar-modal-dialog,
+  body.keyboard-open #deductModal.active .bazar-modal-dialog,
+  body.keyboard-open #otherCostingModal.active .bazar-modal-dialog,
+  body.keyboard-open #addMoneyModal.active .add-money-modal-dialog,
+  body.keyboard-open #payBillModal.active .pay-bill-modal-dialog,
+  body.keyboard-open #userDueLimitModal.active .due-limit-modal-dialog {
+    transition: none !important;
   }
 
   /* Internal Body Smooth Scroll with Rubberband Containment */
